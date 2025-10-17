@@ -1,0 +1,191 @@
+============================================================
+Time  2025/03/13 19:56:47 842 
+============================================================
+[2025/03/13 19:56:47 842] tts        811  SYS_MSG_REGCB param0 =  msp_status_cb  param1 =  func(dc8e13e0) 
+[2025/03/13 19:56:47 845] config     43   use general cloud  
+[2025/03/13 19:56:47 848] tts_cloud  1438 SYS_MSG_REGCB_CLOUD param0 =   msp_status_cb  param1 =  func(dc8e13e0) 
+[2025/03/13 19:56:47 848] tts        782  TTS_MSG_SSB  
+[2025/03/13 19:56:47 848] tts        434  params =  engine_type = local, voice_name = xiaoyan, text_encoding = UTF8, tts_res_path = fo|res\tts\xiaoyan.jet;fo|res\tts\common.jet, sample_rate = 16000, speed = 50, volume = 50, pitch = 50, rdn = 2  
+[2025/03/13 19:56:47 848] tts        273  auf=audio/L16;rate=16000  
+[2025/03/13 19:56:47 848] tts        273  auf=audio/L16;rate=16000  
+[2025/03/13 19:56:47 848] tts        471  ssb|use local  
+[2025/03/13 19:56:47 848] tts        385  local_session_begin  
+[2025/03/13 19:56:47 848] tts        789  TTS_MSG_SYN  0  
+[2025/03/13 19:56:47 848] tts        514  synth|use local  
+[2025/03/13 19:56:47 849] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 849] tts        557  get audio|use local  
+[2025/03/13 19:56:47 849] tts        599  0  nil  1  
+[2025/03/13 19:56:47 849] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 849] tts        557  get audio|use local  
+[2025/03/13 19:56:47 849] tts        599  0  nil  1  
+[2025/03/13 19:56:47 849] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 849] tts        557  get audio|use local  
+[2025/03/13 19:56:47 849] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 851] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 851] tts        557  get audio|use local  
+[2025/03/13 19:56:47 851] tts        599  0  nil  1  
+[2025/03/13 19:56:47 854] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 854] tts        557  get audio|use local  
+[2025/03/13 19:56:47 854] tts        599  0  nil  1  
+[2025/03/13 19:56:47 854] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 854] tts        557  get audio|use local  
+[2025/03/13 19:56:47 854] tts        599  0  nil  1  
+[2025/03/13 19:56:47 854] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 854] tts        557  get audio|use local  
+[2025/03/13 19:56:47 854] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 855] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 855] tts        557  get audio|use local  
+[2025/03/13 19:56:47 855] tts        599  0  nil  1  
+[2025/03/13 19:56:47 857] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 857] tts        557  get audio|use local  
+[2025/03/13 19:56:47 857] tts        599  0  nil  1  
+[2025/03/13 19:56:47 857] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 857] tts        557  get audio|use local  
+[2025/03/13 19:56:47 857] tts        599  0  nil  1  
+[2025/03/13 19:56:47 857] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 857] tts        557  get audio|use local  
+[2025/03/13 19:56:47 857] tts        599  0  nil  1  
+[2025/03/13 19:56:47 857] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 857] tts        557  get audio|use local  
+[2025/03/13 19:56:47 857] tts        599  0  nil  1  
+[2025/03/13 19:56:47 857] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 857] tts        557  get audio|use local  
+[2025/03/13 19:56:47 857] tts        599  0  nil  1  
+[2025/03/13 19:56:47 858] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 858] tts        557  get audio|use local  
+[2025/03/13 19:56:47 858] tts        599  0  nil  1  
+[2025/03/13 19:56:47 858] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 858] tts        557  get audio|use local  
+[2025/03/13 19:56:47 858] tts        599  0  nil  1  
+[2025/03/13 19:56:47 858] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 858] tts        557  get audio|use local  
+[2025/03/13 19:56:47 858] tts        599  0  nil  1  
+[2025/03/13 19:56:47 858] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 858] tts        557  get audio|use local  
+[2025/03/13 19:56:47 858] tts        599  0  nil  1  
+[2025/03/13 19:56:47 858] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 858] tts        557  get audio|use local  
+[2025/03/13 19:56:47 858] tts        599  0  nil  1  
+[2025/03/13 19:56:47 859] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 859] tts        557  get audio|use local  
+[2025/03/13 19:56:47 859] tts        599  0  nil  1  
+[2025/03/13 19:56:47 859] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 859] tts        557  get audio|use local  
+[2025/03/13 19:56:47 859] tts        599  0  nil  1  
+[2025/03/13 19:56:47 859] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 859] tts        557  get audio|use local  
+[2025/03/13 19:56:47 859] tts        599  0  nil  1  
+[2025/03/13 19:56:47 859] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 859] tts        557  get audio|use local  
+[2025/03/13 19:56:47 859] tts        599  0  nil  1  
+[2025/03/13 19:56:47 861] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 861] tts        557  get audio|use local  
+[2025/03/13 19:56:47 861] tts        599  0  nil  1  
+[2025/03/13 19:56:47 861] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 861] tts        557  get audio|use local  
+[2025/03/13 19:56:47 861] tts        599  0  nil  1  
+[2025/03/13 19:56:47 861] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 861] tts        557  get audio|use local  
+[2025/03/13 19:56:47 861] tts        599  0  nil  1  
+[2025/03/13 19:56:47 861] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 861] tts        557  get audio|use local  
+[2025/03/13 19:56:47 861] tts        599  0  nil  1  
+[2025/03/13 19:56:47 861] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 861] tts        557  get audio|use local  
+[2025/03/13 19:56:47 861] tts        599  0  nil  1  
+[2025/03/13 19:56:47 864] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 864] tts        557  get audio|use local  
+[2025/03/13 19:56:47 864] tts        599  0  nil  1  
+[2025/03/13 19:56:47 864] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 864] tts        557  get audio|use local  
+[2025/03/13 19:56:47 864] tts        599  0  nil  1  
+[2025/03/13 19:56:47 864] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 864] tts        557  get audio|use local  
+[2025/03/13 19:56:47 864] tts        599  0  nil  1  
+[2025/03/13 19:56:47 864] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 864] tts        557  get audio|use local  
+[2025/03/13 19:56:47 864] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 865] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 865] tts        557  get audio|use local  
+[2025/03/13 19:56:47 865] tts        599  0  nil  1  
+[2025/03/13 19:56:47 868] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 868] tts        557  get audio|use local  
+[2025/03/13 19:56:47 868] tts        599  0  nil  1  
+[2025/03/13 19:56:47 868] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 868] tts        557  get audio|use local  
+[2025/03/13 19:56:47 868] tts        599  0  nil  1  
+[2025/03/13 19:56:47 868] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 868] tts        557  get audio|use local  
+[2025/03/13 19:56:47 868] tts        599  0  nil  1  
+[2025/03/13 19:56:47 868] tts        301  TTS_LOCAL_CB_BEGIN  
+[2025/03/13 19:56:47 868] tts        303  0  0  
+[2025/03/13 19:56:47 868] tts        314  TTS_LOCAL_CB_END,  2  
+[2025/03/13 19:56:47 868] tts        792  TTS_MSG_GETAUDIO  0  
+[2025/03/13 19:56:47 868] tts        557  get audio|use local  
+[2025/03/13 19:56:47 868] tts        599  0  nil  2  
+[2025/03/13 19:56:47 869] tts        795  TTS_MSG_SSE  
+[2025/03/13 19:56:47 869] tts        693  sse|use local  
+[2025/03/13 19:56:47 871] tts        711  tts exit  
