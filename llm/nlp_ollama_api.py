@@ -9,59 +9,43 @@ from core import content_db
 session = requests.Session()
 
 def question(cont, uid=0, observation=""):
-    if not cont or not isinstance(cont, str):
-        return "问题不能为空哦~"
+    if observation and isinstance(observation, str) and observation.strip():
+        # 把 observation 放到 prompt 中，但尽量简短（避免把模型以前的生成带入）
+        user_prompt = f"{observation.strip()}\n{cont.strip()}"
+    else:
+        user_prompt = cont.strip()
 
-    # 构造角色设定Prompt
-    system_prompt = """【绝对指令】
-                    1. 仅用1句话回答，格式：「回复」[内容]
-                    2. 禁止任何解释/思考过程
-                    3. 违禁词列表：建议、可能、思考
-
-                    示例：
-                    用户：ETC不抬杆
-                    回复：请倒车重新识别
-                    用户：扫码失败
-                    回复：请更换支付方式"""
+    # template 中放 system 指令（作为 role），并用简短的 ASSISTANT 前缀让模型直接输出
+    template_text = (
+        "SYSTEM: 你是收费站智能客服。只回答用户提问，回答必须简洁明确，最多三句话。"
+        " 不要复述问题，不要提问用户，不要任何解释性的前缀或“回复应该是”之类的话语。禁止输出 <think> 标签。\n\n"
+        "USER: {{ .Prompt }}\n"
+        "ASSISTANT: "
+    )
 
     url = f"http://{cfg.ollama_ip}:11434/api/generate"
 
-    prompt_text = system_prompt + f"\n用户的问题是：{cont}"
-
     payload = {
         "model": cfg.ollama_model,
-        "prompt": prompt_text,
-        "template": "【指令】直接回答，禁用思考\n问题：{{ .Prompt }}\n回答：",
+        "prompt": user_prompt,              # 注意：这里仅是问题（或短历史+问题）
+        "template": template_text,          # system 指令 + role 标签（不写“回答：”等中文自然句）
         "stream": False,
         "keep_alive": -1,
         "options": {
-            "num_keep": 5,
-            "seed": 42,
-            "num_predict": 30,
-            "top_k": 20,
-            "top_p": 0.9,
-            "min_p": 0.0,
-            "typical_p": 0.7,
-            "repeat_last_n": 33,
-            "temperature": 0,
-            "repeat_penalty": 2.0,
-            "presence_penalty": 1.5,
-            "frequency_penalty": 1.0,
-            "mirostat": 1,
-            "mirostat_tau": 0.8,
-            "mirostat_eta": 0.6,
-            "penalize_newline": True,
-            #"stop": ["\n", "user:"],
-            "numa": False,
+            "num_predict": 32,
+            "temperature": 0.6,
+            "top_k": 50,
+            "top_p": 0.95,
+            "repeat_penalty": 1.3,
+            "presence_penalty": 0.5,
+            "frequency_penalty": 0.5,
+            "stop": ["\n\n", "USER:", "用户：", "ASSISTANT:"],
             "num_ctx": 1024,
-            "num_batch": 2,
             "num_gpu": 1,
             "main_gpu": 0,
+            "gpu_layers": 9999,
             "low_vram": False,
-            "vocab_only": False,
-            "use_mmap": True,
-            "use_mlock": False,
-            "num_thread": 8
+            "num_thread": 6
         }
     }
 
@@ -74,7 +58,7 @@ def question(cont, uid=0, observation=""):
         response.raise_for_status()
         result = response.json()
 
-        # 原始结果打印
+        # 调试日志
         print(f"[调试] 完整响应: {json.dumps(result, ensure_ascii=False)}")
 
         response_text = result.get("response", "").strip()
@@ -92,6 +76,7 @@ def question(cont, uid=0, observation=""):
 
     util.log(1, "接口调用耗时 : {:.3f}s".format(time.time() - starttime))
     return response_text
+
 
 
 # 测试入口

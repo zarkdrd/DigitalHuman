@@ -37,7 +37,8 @@ class ASRWebSocketServer:
             punc_model=get_model_path("punc_ct-transformer_zh-cn-common-vocab272727-pytorch"),
             punc_model_revision=None,
             model_type="offline",
-            disable_update=True,       
+            disable_update=True,
+            trust_remote_code=True,       
             local_files_only=True      
         )
         print("Model loaded")

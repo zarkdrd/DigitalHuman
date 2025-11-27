@@ -2,9 +2,10 @@ import audioop
 import math
 import time
 import threading
+import webrtcvad
 from abc import abstractmethod
 from queue import Queue
-
+from collections import deque
 from asr.ali_nls import ALiNls
 from asr.funasr import FunASR
 from core import wsa_server
@@ -22,77 +23,81 @@ from core.fay_core import auto_play_lock
 from sendcommand import send_command
 # 加载配置
 config_util.load_config()
-# 麦克风启动时间 (秒)
 _ATTACK = float(config_util.voice_attack)
-# 麦克风释放时间 (秒)
 _RELEASE = float(config_util.voice_release)
-# “唤醒后等待用户说话”超时时间 (秒)，30 秒没有语音则重置唤醒状态
 _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
-# 机器人播音期间屏蔽拾音的时间窗口 (秒)，只屏蔽刚开始的短暂时间
 _BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime)
-# 前置词触发允许前面的字数
 _WAKEWORDS = int(config_util.wakewords)
-
-
 class Recorder:
-
     def __init__(self, fay_instance):
-        self.__fay = get_feifei_instance()  # 获取 FeiFei 单例
+        self.__fay = get_feifei_instance()
         self.__running = True
         self.__processing = False
         self.__history_level = []
-        self.__history_data = []
+        self.__history_data = [] # 保存原始帧 bytes，作为 prebuffer
         self.__dynamic_threshold = float(config_util.voice_dynamicthreshold)
-
+        self.noise_floor = 200.0
+        # 使用最激进的 VAD 模式（3），在强噪环境更严格
+        self.vad = webrtcvad.Vad(3)
         self.__MAX_LEVEL = 25000
-        self.__MAX_BLOCK = 100
-        
-        # 新增最小固定阈值，默认10%音量
         try:
             self.__min_volume_threshold = float(config_util.voice_minvolumethreshold)
         except Exception:
             self.__min_volume_threshold = 0.1
-        # Edit by xszyou in 20230516: 增加本地 asr
+        # 高通滤波器参数（提高到 220 Hz）
+        self._hp_fc = 250.0
+        self._hp_last_x = 0.0
+        self._hp_last_y = 0.0
+        # FFT、平滑与 EMA
+        self._fft_len = 2048
+        self._rms_history = deque(maxlen=8)
+        self._band_ratio_ema = 0.0
+        self._band_ratio_alpha = 0.3
+        # 两阶段监控参数（可调）
+        self.monitor_frame_required = 3 # 连续多少帧认为有“证据”
+        self.prebuffer_frames = 10 # 激活后回送多少历史帧
+        self.monitor_cooldown = 3 # 假阳性冷却
+        # 收紧低频阈值（更严格判风噪）
+        self.low_freq_ratio_threshold = 0.4
+        self.band_ratio_vad_threshold = 0.20
+        # 关闭强行通过后门：不再使用 band_ratio_force_threshold
+        # 新增：谱平坦度阈值，用于检测“嘶嘶”的风噪
+        # 值越高，越接近噪音。人声通常 < 0.1
+        self.spectral_flatness_threshold = 0.2
+        self._sfm_noise_count = 0
+        self._sfm_noise_required = 4 # 需要连续多少帧 SFM 高才认定为噪声
+        self.monitor_count = 0
+        self.last_false_time = 0.0
         self.ASRMode = cfg.ASR_mode
         self.__aLiNls = None
         self.is_awake = False
         self.wakeup_matched = False
-
-        # 只用一个固定的 30 秒定时器来管理“唤醒后没语音就重置”的逻辑
         if cfg.config['source']['wake_word_enabled']:
             self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
-
-        self.username = 'User'  # 默认用户，子类实现时会重写
+        self.username = 'User'
         self.channels = 1
         self.sample_rate = 16000
         self.is_reading = False
         self.stream = None
-
-        # 用来控制 WebSocket 通知的最小间隔
         self.__last_ws_notify_time = 0
-        self.__ws_notify_interval = 0.5  # 最小通知间隔（秒）
+        self.__ws_notify_interval = 0.5
         self.__ws_notify_thread = None
-
-        # 记录 fay 播音刚开始的时刻，用于屏蔽拾音的短暂窗口
         self.__fay_speaking_start_time = 0
-
     def asrclient(self):
         if self.ASRMode == "ali":
-            asrcli = ALiNls(self.username)
-        elif self.ASRMode == "funasr" or self.ASRMode == "sensevoice":
-            asrcli = FunASR(self.username)
-        return asrcli
-
+            return ALiNls(self.username)
+        elif self.ASRMode in ("funasr", "sensevoice"):
+            return FunASR(self.username)
+        return None
     def save_buffer_to_file(self, buffer):
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".wav", dir="cache_data")
         wf = wave.open(temp_file.name, 'wb')
         wf.setnchannels(1)
         wf.setsampwidth(2)
-        wf.setframerate(16000)
+        wf.setframerate(self.sample_rate)
         wf.writeframes(buffer)
         wf.close()
         return temp_file.name
-
     def __get_history_average(self, number):
         total = 0
         num = 0
@@ -105,59 +110,230 @@ class Recorder:
         if num == 0:
             return 0
         return total / num
-
     def __get_history_percentage(self, number):
         avg = self.__get_history_average(number)
         return (avg / self.__MAX_LEVEL) * 1.05 + 0.02
-
     def reset_wakeup_status(self):
-        """
-        超过 30 秒都没有识别到用户后，就调用此方法，恢复到“待唤醒”模式
-        """
         self.wakeup_matched = False
         with auto_play_lock:
             self.__fay.can_auto_play = True
-        util.printInfo(1, self.username, "[Recorder] 30秒超时无语音，重置为待唤醒模式")
-        # 如果定时器已经执行，这里不需要再次 cancel
-        # 如果需要下一次唤醒，再由 on_speaking 或唤醒识别时重新启动定时器
-
-    def __waitingResult(self, iat: asrclient, audio_data):
+        util.printInfo(1, self.username, "[Recorder] 30秒无语音，重置为待唤醒模式")
+    def __is_human_frame(self, frame_bytes):
+        """
+        判断单帧（10/20/30ms bytes）是否为人声证据帧。
+        重要：frame_bytes 必须是 **滤波后的** bytes（HPF 后）。
+        返回 (is_human, band_ratio, low_freq_ratio)
+        """
+        if not frame_bytes:
+            return False, 0.0, 0.0
+        valid_lengths = [int(self.sample_rate * 2 * t / 1000) for t in (10, 20, 30)]
+        if len(frame_bytes) not in valid_lengths:
+            return False, 0.0, 0.0
+        try:
+            data = np.frombuffer(frame_bytes, dtype=np.int16).astype(np.float32)
+        except Exception:
+            return False, 0.0, 0.0
+        if data.size == 0:
+            return False, 0.0, 0.0
+        fftlen = self._fft_len
+        if data.size < fftlen:
+            padded = np.zeros(fftlen, dtype=np.float32)
+            padded[:data.size] = data
+        else:
+            padded = data[:fftlen]
+        S = np.abs(np.fft.rfft(padded))
+        freqs = np.fft.rfftfreq(fftlen, 1.0 / self.sample_rate)
+        total_energy = np.sum(S) + 1e-9
+        low_idx = np.where(freqs < 300)[0]
+        low_energy = np.sum(S[low_idx]) if low_idx.size > 0 else 0.0
+        low_freq_ratio = low_energy / total_energy
+        band_idx = np.where((freqs >= 300) & (freqs <= 3400))[0]
+        band_energy = np.sum(S[band_idx]) if band_idx.size > 0 else 0.0
+        band_ratio = band_energy / total_energy
+        # EMA 平滑 band_ratio
+        self._band_ratio_ema = (self._band_ratio_alpha * band_ratio +
+                                (1 - self._band_ratio_alpha) * self._band_ratio_ema)
+        smooth_band = self._band_ratio_ema
+               
+        # ===================================================
+        # 如果低频占比太高，判定为噪声（风）
+        if low_freq_ratio > self.low_freq_ratio_threshold:
+            return False, smooth_band, low_freq_ratio
+        # 若 band_ratio 太小，也判非人声
+        if smooth_band < self.band_ratio_vad_threshold:
+            return False, smooth_band, low_freq_ratio
+        # 优先用 VAD 判断（此处传入的是 **已滤波** 的 frame_bytes）
+        try:
+            is_speech = self.vad.is_speech(frame_bytes, self.sample_rate)
+        except Exception:
+            is_speech = False
+        if not is_speech:
+            # VAD 都说不是人声，直接拒绝
+            return False, smooth_band, low_freq_ratio
+        # SFM 判断：若谱平坦度过高（近似白噪声），视为噪声
+        try:
+            # 使用功率谱（更稳定）
+            P = S ** 2
+            # 使用语音带（300-3400Hz）做 SFM 计算更有针对性
+            band_idx = np.where((freqs >= 300) & (freqs <= 3400))[0]
+            if band_idx.size > 0:
+                band_P = P[band_idx]
+            else:
+                band_P = P
+            # 过滤掉近零值，避免 log(0)
+            band_P_pos = band_P[band_P > 1e-12]
+            if band_P_pos.size > 0:
+                geom_mean = np.exp(np.mean(np.log(band_P_pos)))
+                arith_mean = np.mean(band_P_pos)
+                sfm = geom_mean / (arith_mean + 1e-12)
+            else:
+                sfm = 0.0
+        except Exception:
+            sfm = 0.0
+        # debug: 在调参阶段打印 sfm 值（可注释掉）
+        # util.printInfo(1, self.username, f"DEBUG SFM={sfm:.4f}, band_ratio={smooth_band:.3f}, low_ratio={low_freq_ratio:.3f}")
+        # 如果 SFM 很高，认为本帧可能是“平坦的噪声（hiss）”
+        if sfm > self.spectral_flatness_threshold:
+            # 连续计数：只有连续 N 帧都高，才视为确定噪声
+            self._sfm_noise_count += 1
+            if self._sfm_noise_count >= self._sfm_noise_required:
+                # 达到连续阈值，判定为噪声并清零计数
+                self._sfm_noise_count = 0
+                # 可选：记录冷却时间，避免反复触发（由外层 monitor_cooldown 控制）
+                return False, smooth_band, low_freq_ratio
+            else:
+                # 尚未达到连续阈值，暂时不当作强证据（返回 False 让 monitor_count 清零）
+                return False, smooth_band, low_freq_ratio
+        else:
+            # 本帧 SFM 正常，重置计数
+            self._sfm_noise_count = 0
+        # ===================================================
+        # 恭喜：通过了所有检查，这帧是人声
+        return True, smooth_band, low_freq_ratio
+   
+    def __waitingResult(self, iat, audio_data):
+        """异步提交 ASR 并处理结果；finally 中保证 __processing 被清理"""
         self.__processing = True
         start_time = time.time()
         tm = time.time()
-
-        # 如果是 FunASR 或 SenseVoice，就先把 buffer 存文件再发
-        if self.ASRMode == "funasr" or self.ASRMode == "sensevoice":
-            file_url = self.save_buffer_to_file(audio_data)
-            self.__aLiNls.send_url(file_url)
-
-        # 等待结果返回，最多等 1 秒
-        while not iat.done and time.time() - start_time < 1:
-            time.sleep(0.01)
-
-        text = iat.finalResults
-        util.printInfo(1, self.username, "语音处理完成！ 耗时: {} ms".format(math.floor((time.time() - tm) * 1000)))
-        print(text)
-
-        if len(text) > 0:
-            # 如果开启了唤醒词
-            if cfg.config['source']['wake_word_enabled']:
-                # ========== 普通唤醒模式 ==========
-                if cfg.config['source']['wake_word_type'] == 'common':
-
-                    # 如果还没唤醒，就判断唤醒词
-                    if not self.wakeup_matched:
+        try:
+            if isinstance(audio_data, np.ndarray):
+                raw_bytes = audio_data.tobytes()
+            else:
+                raw_bytes = audio_data
+            if self.ASRMode in ("funasr", "sensevoice"):
+                file_url = self.save_buffer_to_file(raw_bytes)
+                try:
+                    iat.send_url(file_url)
+                except Exception:
+                    pass
+            while not getattr(iat, "done", True) and time.time() - start_time < 1.5:
+                time.sleep(0.01)
+            text = getattr(iat, "finalResults", "")
+            util.printInfo(1, self.username, "语音处理完成！ 耗时: {} ms".format(math.floor((time.time() - tm) * 1000)))
+            print(text)
+            if len(text) > 0:
+                # 如果开启了唤醒词
+                if cfg.config['source']['wake_word_enabled']:
+                    # ========== 普通唤醒模式 ==========
+                    if cfg.config['source']['wake_word_type'] == 'common':
+                        # 如果还没唤醒，就判断唤醒词
+                        if not self.wakeup_matched:
+                            wake_word = cfg.config['source']['wake_word']
+                            wake_word_list = wake_word.split(',')
+                            wake_up = False
+                            for word in wake_word_list:
+                                if word in text:
+                                    wake_up = True
+                                    break
+                            if wake_up:
+                                # 找到唤醒词
+                                util.printInfo(1, self.username, "唤醒成功！")
+                                # 通知前端“唤醒成功”
+                                if wsa_server.get_web_instance().is_connected(self.username):
+                                    wsa_server.get_web_instance().add_cmd({
+                                        "panelMsg": "唤醒成功！",
+                                        "Username": self.username,
+                                        'robot': f'{cfg.fay_url}/robot/Listening.jpg'
+                                    })
+                                if wsa_server.get_instance().is_connected(self.username):
+                                    content = {
+                                        'Topic': 'human',
+                                        'Data': {'Key': 'log', 'Value': "唤醒成功！"},
+                                        'Username': self.username,
+                                        'robot': f'{cfg.fay_url}/robot/Listening.jpg'
+                                    }
+                                    wsa_server.get_instance().add_cmd(content)
+                                self.wakeup_matched = True
+                                with fay_core.auto_play_lock:
+                                    fay_core.can_auto_play = False
+                                # 在唤醒成功后，立刻启动 30 秒超时定时器
+                                # （如果之前有，则先取消，然后重建）
+                                try:
+                                    self.timer.cancel()
+                                except Exception:
+                                    pass
+                                self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
+                                self.timer.start()
+                                # 记录机器人刚开始播音的时刻，用于短暂屏蔽拾音（见 __record）
+                                self.__fay_speaking_start_time = time.time()
+                                # 触发机器人应答“在呢，你说？”
+                                # intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "在呢，你说？"})
+                                # self.__fay.on_interact(intt)
+                                send_command("anim", 1, "在呢，您说", 50)
+                                send_command("textshow", ["正在聆听中..."," 您请讲 "], 1)
+                                # 此时不再进行本轮语音的 on_speaking；直接 return
+                                return
+                            else:
+                                # 尚未唤醒
+                                util.printInfo(1, self.username, "[!] 待唤醒！")
+                                if wsa_server.get_web_instance().is_connected(self.username):
+                                    wsa_server.get_web_instance().add_cmd({
+                                        "panelMsg": "[!] 待唤醒！",
+                                        "Username": self.username,
+                                        'robot': f'{cfg.fay_url}/robot/Normal.jpg'
+                                    })
+                                if wsa_server.get_instance().is_connected(self.username):
+                                    content = {
+                                        'Topic': 'human',
+                                        'Data': {'Key': 'log', 'Value': "[!] 待唤醒！"},
+                                        'Username': self.username,
+                                        'robot': f'{cfg.fay_url}/robot/Normal.jpg'
+                                    }
+                                    wsa_server.get_instance().add_cmd(content)
+                                return
+                        # 如果已经唤醒了，就把这句话当成“用户唤醒后的问题”来处理
+                        else:
+                            # 取消之前的 30 秒超时定时器，准备重置新一轮 30 秒计时
+                            try:
+                                self.timer.cancel()
+                            except Exception:
+                                pass
+                            # 先把本次用户提问交给 on_speaking
+                            self.on_speaking(text)
+                            # send_command("textshow", [" 请稍等 ","我正在思考..."], 1)
+                            # 处理完用户提问后，重新启动 30 秒超时计时
+                            self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
+                            self.timer.start()
+                            # 记录机器人播音刚开始的时刻，触发 __record 中短暂屏蔽
+                            self.__fay_speaking_start_time = time.time()
+                            return
+                    # ========== 前置唤醒模式 ==========
+                    elif cfg.config['source']['wake_word_type'] == 'front':
                         wake_word = cfg.config['source']['wake_word']
                         wake_word_list = wake_word.split(',')
                         wake_up = False
+                        wake_up_word = ""
+                        max_prefix_len = _WAKEWORDS # 在前20个字内检测唤醒词
                         for word in wake_word_list:
-                            if word in text:
+                            idx = text.find(word)
+                            # 检查唤醒词是否出现在前20个字符内
+                            if idx != -1 and idx <= max_prefix_len:
+                                wake_up_word = word
                                 wake_up = True
                                 break
                         if wake_up:
-                            # 找到唤醒词
-                            util.printInfo(1, self.username, "唤醒成功！")
-                            # 通知前端“唤醒成功”
+                            util.printInfo(1, self.username, f"检测到前置唤醒词：{wake_up_word}")
                             if wsa_server.get_web_instance().is_connected(self.username):
                                 wsa_server.get_web_instance().add_cmd({
                                     "panelMsg": "唤醒成功！",
@@ -172,33 +348,34 @@ class Recorder:
                                     'robot': f'{cfg.fay_url}/robot/Listening.jpg'
                                 }
                                 wsa_server.get_instance().add_cmd(content)
-
                             self.wakeup_matched = True
                             with fay_core.auto_play_lock:
                                 fay_core.can_auto_play = False
-
-                            # 在唤醒成功后，立刻启动 30 秒超时定时器
-                            # （如果之前有，则先取消，然后重建）
+                            # 启动30秒超时定时器
                             try:
                                 self.timer.cancel()
                             except Exception:
                                 pass
                             self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
                             self.timer.start()
-
-                            # 记录机器人刚开始播音的时刻，用于短暂屏蔽拾音（见 __record）
+                            # 记录机器人播音开始时刻
                             self.__fay_speaking_start_time = time.time()
-
-                            # 触发机器人应答“在呢，你说？”
-                            # intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "在呢，你说？"})
-                            # self.__fay.on_interact(intt)
-                            send_command("anim", 1, "在呢，您说", 50)
-                            send_command("textshow", ["正在聆听中...","    您请讲    "], 1)
-                            # 此时不再进行本轮语音的 on_speaking；直接 return
-                            self.__processing = False
+                            # 取出唤醒词后面的内容
+                            idx = text.find(wake_up_word)
+                            question = text[idx + len(wake_up_word):].lstrip()
+                            self.__fay.sound_query = Queue()
+                            time.sleep(0.3)
+                            # 直接把 question 当成用户提问
+                            self.on_speaking(question)
+                            # 重新启动 30 秒超时计时
+                            try:
+                                self.timer.cancel()
+                            except Exception:
+                                pass
+                            self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
+                            self.timer.start()
                             return
                         else:
-                            # 尚未唤醒
                             util.printInfo(1, self.username, "[!] 待唤醒！")
                             if wsa_server.get_web_instance().is_connected(self.username):
                                 wsa_server.get_web_instance().add_cmd({
@@ -214,278 +391,199 @@ class Recorder:
                                     'robot': f'{cfg.fay_url}/robot/Normal.jpg'
                                 }
                                 wsa_server.get_instance().add_cmd(content)
-                            self.__processing = False
                             return
-
-                    # 如果已经唤醒了，就把这句话当成“用户唤醒后的问题”来处理
-                    else:
-                        # 取消之前的 30 秒超时定时器，准备重置新一轮 30 秒计时
-                        try:
-                            self.timer.cancel()
-                        except Exception:
-                            pass
-
-                        # 先把本次用户提问交给 on_speaking
-                        self.on_speaking(text)
-                        self.__processing = False
-                        # send_command("textshow", ["  请稍等  ","我正在思考..."], 1)
-                        # 处理完用户提问后，重新启动 30 秒超时计时
-                        self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
-                        self.timer.start()
-
-                        # 记录机器人播音刚开始的时刻，触发 __record 中短暂屏蔽
-                        self.__fay_speaking_start_time = time.time()
-
-                        return
-
-                # ========== 前置唤醒模式 ==========
-                elif cfg.config['source']['wake_word_type'] == 'front':
-                    wake_word = cfg.config['source']['wake_word']
-                    wake_word_list = wake_word.split(',')
-                    wake_up = False
-                    wake_up_word = ""
-                    max_prefix_len = _WAKEWORDS  # 在前20个字内检测唤醒词
-
-                    for word in wake_word_list:
-                        idx = text.find(word)
-                        # 检查唤醒词是否出现在前20个字符内
-                        if idx != -1 and idx <= max_prefix_len:
-                            wake_up_word = word
-                            wake_up = True
-                            break
-
-                    if wake_up:
-                        util.printInfo(1, self.username, f"检测到前置唤醒词：{wake_up_word}")
-                        if wsa_server.get_web_instance().is_connected(self.username):
-                            wsa_server.get_web_instance().add_cmd({
-                                "panelMsg": "唤醒成功！",
-                                "Username": self.username,
-                                'robot': f'{cfg.fay_url}/robot/Listening.jpg'
-                            })
-                        if wsa_server.get_instance().is_connected(self.username):
-                            content = {
-                                'Topic': 'human',
-                                'Data': {'Key': 'log', 'Value': "唤醒成功！"},
-                                'Username': self.username,
-                                'robot': f'{cfg.fay_url}/robot/Listening.jpg'
-                            }
-                            wsa_server.get_instance().add_cmd(content)
-
-                        self.wakeup_matched = True
-                        with fay_core.auto_play_lock:
-                            fay_core.can_auto_play = False
-
-                        # 启动30秒超时定时器
-                        try:
-                            self.timer.cancel()
-                        except Exception:
-                            pass
-                        self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
-                        self.timer.start()
-
-                        # 记录机器人播音开始时刻
-                        self.__fay_speaking_start_time = time.time()
-
-                        # 取出唤醒词后面的内容
-                        idx = text.find(wake_up_word)
-                        question = text[idx + len(wake_up_word):].lstrip()
-
-                        self.__fay.sound_query = Queue()
-                        time.sleep(0.3)
-
-                        # 直接把 question 当成用户提问
-                        self.on_speaking(question)
-                        self.__processing = False
-
-                        # 重新启动 30 秒超时计时
-                        try:
-                            self.timer.cancel()
-                        except Exception:
-                            pass
-                        self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
-                        self.timer.start()
-
-                        return
-                    else:
-                        util.printInfo(1, self.username, "[!] 待唤醒！")
-                        if wsa_server.get_web_instance().is_connected(self.username):
-                            wsa_server.get_web_instance().add_cmd({
-                                "panelMsg": "[!] 待唤醒！",
-                                "Username": self.username,
-                                'robot': f'{cfg.fay_url}/robot/Normal.jpg'
-                            })
-                        if wsa_server.get_instance().is_connected(self.username):
-                            content = {
-                                'Topic': 'human',
-                                'Data': {'Key': 'log', 'Value': "[!] 待唤醒！"},
-                                'Username': self.username,
-                                'robot': f'{cfg.fay_url}/robot/Normal.jpg'
-                            }
-                            wsa_server.get_instance().add_cmd(content)
-                        self.__processing = False
-                        return
-
-
-            # ========== 非唤醒模式（直接识别） ==========
-            self.on_speaking(text)
+                # ========== 非唤醒模式（直接识别） ==========
+                self.on_speaking(text)
+            else:
+                util.printInfo(1, self.username, "[!] 语音未检测到内容！")
+                self.__dynamic_threshold = self.__get_history_percentage(30)
+                if wsa_server.get_web_instance().is_connected(self.username):
+                    wsa_server.get_web_instance().add_cmd({
+                        "panelMsg": "",
+                        'Username': self.username,
+                        'robot': f'{cfg.fay_url}/robot/Normal.jpg'
+                    })
+                if wsa_server.get_instance().is_connected(self.username):
+                    content = {
+                        'Topic': 'human',
+                        'Data': {'Key': 'log', 'Value': ""},
+                        'Username': self.username,
+                        'robot': f'{cfg.fay_url}/robot/Normal.jpg'
+                    }
+                    wsa_server.get_instance().add_cmd(content)
+        finally:
             self.__processing = False
-
-        else:
-            # 识别到空结果
-            self.__processing = False
-            util.printInfo(1, self.username, "[!] 语音未检测到内容！")
-            self.__dynamic_threshold = self.__get_history_percentage(30)
-            if wsa_server.get_web_instance().is_connected(self.username):
-                wsa_server.get_web_instance().add_cmd({
-                    "panelMsg": "",
-                    'Username': self.username,
-                    'robot': f'{cfg.fay_url}/robot/Normal.jpg'
-                })
-            if wsa_server.get_instance().is_connected(self.username):
-                content = {
-                    'Topic': 'human',
-                    'Data': {'Key': 'log', 'Value': ""},
-                    'Username': self.username,
-                    'robot': f'{cfg.fay_url}/robot/Normal.jpg'
-                }
-                wsa_server.get_instance().add_cmd(content)
-
     def __record(self):
         try:
-            stream = self.get_stream()  # 通过此方法的阻塞来让程序往下执行
+            stream = self.get_stream()
         except Exception as e:
-            print(e)
-            util.printInfo(1, self.username, "请检查设备是否有误，再重新启动!")
+            util.printInfo(1, self.username, f"录音设备出错: {e}")
             return
-
+        frame_ms = 20
+        bytes_per_frame = int(self.sample_rate * 2 * (frame_ms / 1000.0))
+        read_chunk = bytes_per_frame
+        frame_buffer = bytearray()
         isSpeaking = False
-        last_mute_time = time.time()       # 用户上次说话完的时刻，用于 VAD 的开始判断
-        last_speaking_time = time.time()    # 用户上次说话的时刻，用于 VAD 的结束判断
-        data = None
-        concatenated_audio = bytearray()
+        last_mute_time = time.time()
+        last_speaking_time = time.time()
         audio_data_list = []
-
+        concatenated_audio = bytearray()
         while self.__running:
             try:
                 cfg.load_config()
-                record = cfg.config['source']['record']
-                # 如果没有开启录音，并且不是远程音频就跳过
-                if not record['enabled'] and not self.is_remote():
+                record_cfg = cfg.config['source']['record']
+                if not record_cfg['enabled'] and not self.is_remote():
                     time.sleep(1)
                     continue
-
                 self.is_reading = True
-                data = stream.read(1024, exception_on_overflow=False)
+                data = stream.read(read_chunk, exception_on_overflow=False)
                 self.is_reading = False
             except Exception as e:
                 data = None
-                print(e)
-                util.log(1, "请检查录音设备是否有误，再重新启动!")
+                util.log(1, f"请检查录音设备是否有误，再重新启动! {e}")
                 self.__running = False
-
             if not data:
+                time.sleep(0.001)
                 continue
-
-            # 判断是否可以拾音，不可以就直接丢弃
-            can_listen = True
-            # print("speaking状态是:", self.__fay.speaking)
-            # ========== 优化：机器人播音期间只屏蔽前0.2秒，后面依然允许用户打断 ==========
-            # if cfg.config['source']['wake_word_enabled']:
-            #     if cfg.config['source']['wake_word_type'] == 'common' and self.wakeup_matched:
-            #         # 机器人刚开始播音的 0.2 秒内屏蔽；之后就允许监听用户
-            #         if self.__fay.speaking and (time.time() - self.__fay_speaking_start_time) < _BLOCK_AFTER_SPEAK_START:
-            #             can_listen = False
-            #     # 前置唤醒时，只要已唤醒且机器人正在播音，就屏蔽掉（因为此时用户已经在 on_speaking 中把问题给出，没必要播音打断）
-            #     if cfg.config['source']['wake_word_type'] == 'front' and self.wakeup_matched and self.__fay.speaking:
-            #         can_listen = False
-            # else:
-                # 如果未开启唤醒词模式，但此时机器人正在说话，也可视情况决定是否屏蔽
-            if self.__fay.speaking:
-                can_listen = False
-
-            if not can_listen:
-                data = None
+            # 屏蔽 fay 播音开始小窗口
+            if self.__fay.speaking and (time.time() - self.__fay_speaking_start_time) < _BLOCK_AFTER_SPEAK_START:
                 continue
-
-            # ========== 音量检测 & VAD ==========
-            level = audioop.rms(data, 2)
-            if len(self.__history_data) >= 10:
-                self.__history_data.pop(0)
-            if len(self.__history_level) >= 500:
-                self.__history_level.pop(0)
-
-            self.__history_data.append(data)
-            self.__history_level.append(level)
-
-            percentage = level / self.__MAX_LEVEL
-            history_percentage = self.__get_history_percentage(30)
-            if history_percentage > self.__dynamic_threshold:
-                self.__dynamic_threshold += (history_percentage - self.__dynamic_threshold) * 0.0025
-            elif history_percentage < self.__dynamic_threshold:
-                self.__dynamic_threshold += (history_percentage - self.__dynamic_threshold) * 1
-            # 如果还没说话，则用最小固定阈值过滤无效音
-            if not isSpeaking and percentage < self.__min_volume_threshold:
+            if self.__fay.speaking and cfg.config['source']['wake_word_type'] == 'front' and self.wakeup_matched:
                 continue
-            try:
-                # 用户正在说话，激活拾音
-                if percentage > self.__dynamic_threshold:
-                    last_speaking_time = time.time()
-
-                    # 如果上一次识别已经结束，且满足声学触发条件
-                    if not self.__processing and not isSpeaking and time.time() - last_mute_time > _ATTACK:
+            frame_buffer.extend(data)
+            while len(frame_buffer) >= bytes_per_frame:
+                frame_bytes = bytes(frame_buffer[:bytes_per_frame])
+                del frame_buffer[:bytes_per_frame]
+                # 保存历史原始帧
+                if len(self.__history_data) >= 50:
+                    self.__history_data.pop(0)
+                self.__history_data.append(frame_bytes)
+                # 转为 int16 单声道
+                try:
+                    raw = np.frombuffer(frame_bytes, dtype=np.int16)
+                except Exception:
+                    raw = np.array([], dtype=np.int16)
+                if raw.size == 0:
+                    continue
+                if self.channels > 1:
+                    try:
+                        raw = raw.reshape(-1, self.channels)
+                        raw = np.mean(raw, axis=1).astype(np.int16)
+                    except Exception:
+                        raw = raw[:, 0]
+                # 一阶高通滤波（HPF），状态保留
+                x = raw.astype(np.float32)
+                dt = 1.0 / self.sample_rate
+                rc = 1.0 / (2.0 * math.pi * self._hp_fc)
+                alpha = rc / (rc + dt)
+                x_prev = self._hp_last_x
+                y_prev = self._hp_last_y
+                y = np.empty_like(x)
+                for i, xi in enumerate(x):
+                    yi = alpha * (y_prev + xi - x_prev)
+                    y[i] = yi
+                    x_prev = xi
+                    y_prev = yi
+                self._hp_last_x = float(x_prev)
+                self._hp_last_y = float(y_prev)
+                filtered = np.clip(y, -32768, 32767).astype(np.int16)
+                # **关键：用于判定的 bytes（已滤波）**
+                filtered_bytes = filtered.tobytes()
+                # 平滑 RMS（基于滤波后信号）
+                level = math.sqrt(float(np.mean(filtered.astype(np.float32) ** 2)))
+                self._rms_history.append(level)
+                smooth_level = float(np.median(np.array(self._rms_history)))
+                if len(self.__history_level) >= 500:
+                    self.__history_level.pop(0)
+                self.__history_level.append(smooth_level)
+                percentage = smooth_level / self.__MAX_LEVEL
+                history_percentage = self.__get_history_percentage(30)
+                if history_percentage > self.__dynamic_threshold:
+                    self.__dynamic_threshold += (history_percentage - self.__dynamic_threshold) * 0.0025
+                else:
+                    self.__dynamic_threshold += (history_percentage - self.__dynamic_threshold) * 1
+                # 静默快速过滤
+                if not isSpeaking and percentage < self.__min_volume_threshold:
+                    last_mute_time = time.time()
+                    self.monitor_count = 0
+                    continue
+                # ----- 两阶段监控逻辑 -----
+                if not isSpeaking:
+                    if time.time() - self.last_false_time < self.monitor_cooldown:
+                        continue
+                    is_human, band_ratio, low_freq_ratio = self.__is_human_frame(filtered_bytes)
+                    # 若低频占比较高，判风噪并冷却
+                    if low_freq_ratio > self.low_freq_ratio_threshold:
+                        self.monitor_count = 0
+                        self.last_false_time = time.time()
+                        continue
+                    # **evidence 仅依赖 is_human（关闭 band_ratio 后门）**
+                    evidence = bool(is_human)
+                    if evidence:
+                        self.monitor_count += 1
+                    else:
+                        self.monitor_count = 0
+                    if self.monitor_count >= self.monitor_frame_required and not self.__processing:
+                        # 进入 active（录音）状态
                         isSpeaking = True
-                        util.printInfo(1, self.username, "聆听中...")
+                        util.printInfo(1, self.username, "监控确认有人声，进入录音（active）状态...")
                         self.__notify_listening_status()
-
-                        concatenated_audio.clear()
                         self.__aLiNls = self.asrclient()
-                        task_id = self.__aLiNls.start()
-                        while not self.__aLiNls.started:
-                            time.sleep(0.01)
-
-                        # 先把激活前的缓存数据发给 ASR
-                        for i in range(len(self.__history_data) - 1):
-                            buf = self.__history_data[i]
+                        try:
+                            self.__aLiNls.start()
+                        except Exception:
+                            pass
+                        # 回送 prebuffer（使用原始历史帧，以保证 ASR 收到原始音）
+                        prebuf = self.__history_data[-self.prebuffer_frames:] if len(self.__history_data) > 0 else []
+                        for buf in prebuf:
                             processed = self.__process_audio_data(buf, self.channels)
                             audio_data_list.append(processed)
                             if self.ASRMode == "ali":
-                                self.__aLiNls.send(processed.tobytes())
+                                try:
+                                    self.__aLiNls.send(processed.tobytes())
+                                except Exception:
+                                    pass
                             else:
                                 concatenated_audio.extend(processed.tobytes())
-                        self.__history_data.clear()
-
-                else:
-                    # 用户已经停止说话
-                    last_mute_time = time.time()
-                    if isSpeaking:
-                        if time.time() - last_speaking_time > _RELEASE:
-                            isSpeaking = False
-                            self.__aLiNls.end()
-                            util.printInfo(1, self.username, "语音处理中...")
-
-                            mono_data = self.__concatenate_audio_data(audio_data_list)
-                            self.__waitingResult(self.__aLiNls, mono_data)
-                            self.__save_audio_to_wav(mono_data, self.sample_rate, "cache_data/input.wav")
-                            audio_data_list = []
-
-                # 如果当前正在拾音，把实时数据送给 ASR
+                        self.monitor_count = 0
+                    else:
+                        continue
+                # active 状态：把原始帧（非滤波）送给 ASR（保留原始音质供识别）
                 if isSpeaking:
-                    processed = self.__process_audio_data(data, self.channels)
+                    processed = self.__process_audio_data(frame_bytes, self.channels)
                     audio_data_list.append(processed)
                     if self.ASRMode == "ali":
-                        self.__aLiNls.send(processed.tobytes())
+                        try:
+                            self.__aLiNls.send(processed.tobytes())
+                        except Exception:
+                            pass
                     else:
                         concatenated_audio.extend(processed.tobytes())
-
-            except Exception as e:
-                util.printInfo(1, self.username, "录音失败: " + str(e))
-
-    # 异步发送 WebSocket 通知
+                    # 结束判定：连续静音则结束 active
+                    if percentage < self.__min_volume_threshold:
+                        if time.time() - last_speaking_time > _RELEASE:
+                            isSpeaking = False
+                            try:
+                                self.__aLiNls.end()
+                            except Exception:
+                                pass
+                            util.printInfo(1, self.username, "active 结束，提交识别（异步）...")
+                            mono_data = self.__concatenate_audio_data(audio_data_list)
+                            threading.Thread(target=self.__waitingResult, args=(self.__aLiNls, mono_data), daemon=True).start()
+                            try:
+                                self.__save_audio_to_wav(mono_data, self.sample_rate, "cache_data/input.wav")
+                            except Exception:
+                                pass
+                            audio_data_list = []
+                            self.last_false_time = time.time()
+                        else:
+                            pass
+                    else:
+                        last_speaking_time = time.time()
     def __notify_listening_status(self):
         current_time = time.time()
         if current_time - self.__last_ws_notify_time < self.__ws_notify_interval:
             return
-
         def send_ws_notification():
             try:
                 if wsa_server.get_web_instance().is_connected(self.username):
@@ -504,69 +602,60 @@ class Recorder:
                     wsa_server.get_instance().add_cmd(content)
             except Exception as e:
                 util.log(1, f"发送 WebSocket 通知失败: {e}")
-
-        # 如果之前的通知线程还在运行，就不启动新的
         if self.__ws_notify_thread is None or not self.__ws_notify_thread.is_alive():
-            self.__ws_notify_thread = threading.Thread(target=send_ws_notification)
-            self.__ws_notify_thread.daemon = True
+            self.__ws_notify_thread = threading.Thread(target=send_ws_notification, daemon=True)
             self.__ws_notify_thread.start()
             self.__last_ws_notify_time = current_time
-
     def __save_audio_to_wav(self, data, sample_rate, filename):
-        # 确保数据类型为 int16
-        if data.dtype != np.int16:
-            data = data.astype(np.int16)
-
-        # 打开 WAV 文件
+        if isinstance(data, np.ndarray):
+            arr = data
+        else:
+            try:
+                arr = np.frombuffer(data, dtype=np.int16)
+            except Exception:
+                arr = np.array([], dtype=np.int16)
+        if arr.dtype != np.int16:
+            arr = arr.astype(np.int16)
         with wave.open(filename, 'wb') as wf:
-            n_channels = 1
-            sampwidth = 2  # 16 位音频，每个采样点 2 字节
-            wf.setnchannels(n_channels)
-            wf.setsampwidth(sampwidth)
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
             wf.setframerate(sample_rate)
-            wf.writeframes(data.tobytes())
-
+            wf.writeframes(arr.tobytes())
     def __concatenate_audio_data(self, audio_data_list):
-        # 将累积的音频数据块连接起来
         if not audio_data_list:
             return np.array([], dtype=np.int16)
-        data = np.concatenate(audio_data_list)
-        return data
-
-    # 转变为单声道 np.int16
+        return np.concatenate(audio_data_list)
     def __process_audio_data(self, data, channels):
-        data = bytearray(data)
-        data = np.frombuffer(data, dtype=np.int16)
-        data = np.reshape(data, (-1, channels))
-        mono_data = np.mean(data, axis=1).astype(np.int16)
-        return mono_data
-
+        if isinstance(data, bytes):
+            arr = np.frombuffer(data, dtype=np.int16)
+        elif isinstance(data, np.ndarray):
+            arr = data
+        else:
+            try:
+                arr = np.frombuffer(bytes(data), dtype=np.int16)
+            except Exception:
+                return np.array([], dtype=np.int16)
+        if channels > 1:
+            try:
+                arr = arr.reshape(-1, channels)
+                mono = np.mean(arr, axis=1).astype(np.int16)
+            except Exception:
+                mono = arr.astype(np.int16)
+        else:
+            mono = arr.astype(np.int16)
+        return mono
     def set_processing(self, processing):
         self.__processing = processing
-
     def start(self):
         MyThread(target=self.__record).start()
-
     def stop(self):
         self.__running = False
-
     @abstractmethod
     def on_speaking(self, text):
-        """
-        子类实现：当识别到用户“唤醒后”的语音内容时，会回调到这里
-        """
         pass
-
     @abstractmethod
     def get_stream(self):
-        """
-        子类实现：返回一个阻塞式的音频流对象（例如 PyAudio stream）
-        """
         pass
-
     @abstractmethod
     def is_remote(self):
-        """
-        子类实现：如果是远程音频输入，则返回 True；本地麦克风返回 False
-        """
         pass

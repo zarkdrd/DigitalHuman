@@ -5,7 +5,8 @@ import random
 import shlex
 import subprocess
 import ast
-
+from sklearn.feature_extraction.text import TfidfVectorizer
+import numpy as np
 from myutils import config_util as cfg
 from scheduler.thread_manager import MyThread
 import shlex
@@ -17,6 +18,7 @@ import sendcommand
 class QAService:
     
     def __init__(self):
+        self.vectorizer = TfidfVectorizer()
          # 人设提问关键字
         self.attribute_keyword = [
             [['你叫什么名字', '你的名字是什么'], 'name'],
@@ -36,7 +38,13 @@ class QAService:
             [['取消静音', '你在哪呢', '你可以说话了'], 'unmute'],
             [['换个性别', '换个声音'], 'changeVoice']
         ]
-
+        
+    def __string_similar(self, s1, s2):
+        """使用 TF-IDF 计算文本相似度"""
+        tfidf_matrix = self.vectorizer.fit_transform([s1, s2])
+        similarity_matrix = (tfidf_matrix * tfidf_matrix.T).toarray()
+        return similarity_matrix[0][1]
+    
     def question(self, query_type, text):
         if query_type == 'qa':
             answer_dict = self.__read_qna(cfg.config['interact'].get('QnA'))
@@ -119,30 +127,29 @@ class QAService:
             writer.writerow([question, answer])
 
     def __get_keyword(self, keyword_dict, text, query_type):
-        threshold = 0.6
+        threshold = 0.85
         candidates = []
 
         for qa in keyword_dict:
             if len(qa) < 2:
                 continue
             for quest in qa[0]:
+                # 计算文本相似度
                 similar = self.__string_similar(text, quest)
-                if quest in text:
-                    similar += 0.3
-                if similar >= threshold:
+                if similar >= threshold:  # 如果相似度高，则认为找到了匹配
                     action = qa[2] if (query_type == "qa" and len(qa) > 2) else None
                     candidates.append((similar, qa[1], action))
 
         if not candidates:
             return None, None
 
+        # 按相似度排序
         candidates.sort(key=lambda x: x[0], reverse=True)
 
-        max_hits = max(1, int(len(keyword_dict) * 0.1))
-        candidates = candidates[:max_hits]
-
-        chosen = random.choice(candidates)
+        # 返回相似度最高的候选答案
+        chosen = candidates[0]
         return chosen[1], chosen[2]
+
 
     def __string_similar(self, s1, s2):
         return difflib.SequenceMatcher(None, s1, s2).quick_ratio()
