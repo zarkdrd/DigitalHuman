@@ -1,3 +1,4 @@
+# main.py
 import os
 import sys
 import time
@@ -11,6 +12,10 @@ import asyncio
 # 设置环境变量
 os.environ['PATH'] += os.pathsep + os.path.join(os.getcwd(), "test", "ovr_lipsync", "ffmpeg", "bin")
 os.environ["FUNASR_NO_UPDATE_CHECK"] = "1"
+
+# 引入 applog 并初始化（此调用为非阻塞）
+from applog import setup_logging
+setup_logging(log_dir="./logs", cleanup_days=7, cleanup_interval_seconds=3600)
 
 from myutils import config_util, util
 from asr import ali_nls
@@ -31,45 +36,10 @@ if config_util.start_mode == 'common':
     from PyQt5 import QtGui
     from PyQt5.QtWidgets import QApplication
 
-# 日志打印类：终端 + 文件
-class Logger(object):
-    def __init__(self, filename):
-        self.terminal = sys.stdout
-        self.log = open(filename, "a", encoding='utf-8')
-
-    def write(self, message):
-        self.terminal.write(message)
-        self.log.write(message)
-        self.flush()
-
-    def flush(self):
-        self.terminal.flush()
-        self.log.flush()
-
-# 清理 N 天前的日志
-def cleanup_logs(log_dir, days=7):
-    expire_time = time.time() - days * 86400
-    for filepath in glob.glob(os.path.join(log_dir, "app_*.log")):
-        try:
-            if os.path.getmtime(filepath) < expire_time:
-                os.remove(filepath)
-                print(f"[Log] 已删除过期日志: {filepath}")
-        except Exception as e:
-            print(f"[Log] 删除日志失败: {filepath} -> {e}")
-
-# 设置日志输出
-def setup_logging(log_dir="./logs"):
-    if not os.path.exists(log_dir):
-        os.makedirs(log_dir)
-
-    # 文件名：app_年月日.log
-    log_filename = os.path.join(log_dir, datetime.now().strftime("app_%Y%m%d.log"))
-
-    # 重定向标准输出和标准错误
-    sys.stdout = Logger(log_filename)
-    sys.stderr = Logger(log_filename)
-
-    cleanup_logs(log_dir, days=7)
+# 清理 N 天前的日志（如果你还想在启动时同步清理，可以在 applog 中调整，但我保持非阻塞）
+def cleanup_logs_startup(log_dir, days=7):
+    # 这里保留空实现，避免重复清理
+    pass
 
 # 清理 samples
 def __clear_samples():
@@ -77,7 +47,10 @@ def __clear_samples():
         os.mkdir("./samples")
     for file_name in os.listdir('./samples'):
         if file_name.startswith('sample-'):
-            os.remove('./samples/' + file_name)
+            try:
+                os.remove('./samples/' + file_name)
+            except Exception:
+                pass
 
 # 创建 memory 目录
 def __create_memory():
@@ -158,11 +131,11 @@ def start_flask_server():
     flask_server.start()
 
 if __name__ == '__main__':
-    setup_logging()
+    setup_logging()  # safe to call again (会检测并返回同一实例)
 
     __clear_samples()
     __create_memory()
-    # __clear_logs()  # ❌ 已弃用，避免误删正在使用的日志文件
+    # __clear_logs()  # 已弃用，避免误删正在使用的日志文件
 
     # 初始化数据库
     contentdb = content_db.new_instance()

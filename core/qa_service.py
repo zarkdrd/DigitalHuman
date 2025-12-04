@@ -127,7 +127,7 @@ class QAService:
             writer.writerow([question, answer])
 
     def __get_keyword(self, keyword_dict, text, query_type):
-        threshold = 0.85
+        threshold = 0.75
         candidates = []
 
         for qa in keyword_dict:
