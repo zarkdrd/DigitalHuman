@@ -6,6 +6,8 @@ ArtcLog
 cscope*
 logs
 model
+pretrained_models
+cache_data
 *~
 *.autosave
 *.a

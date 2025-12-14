@@ -1,3 +1,4 @@
+from pathlib import Path
 import audioop
 import math
 import time
@@ -15,12 +16,20 @@ from myutils import config_util as cfg
 import numpy as np
 import tempfile
 import wave
+import os  # 用于路径处理
 from core import fay_core
 from core import interact
 from myutils import config_util, util
 from fei_manager import get_feifei_instance
 from core.fay_core import auto_play_lock
 from sendcommand import send_command
+# 新增：导入 speechbrain 用于声纹识别（已更新到 v1.0+ 兼容导入）
+from speechbrain.inference import SpeakerRecognition
+
+# 新增：用于内存加载与重采样
+import torch
+import torchaudio
+
 # 加载配置
 config_util.load_config()
 _ATTACK = float(config_util.voice_attack)
@@ -28,6 +37,7 @@ _RELEASE = float(config_util.voice_release)
 _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
 _BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime)
 _WAKEWORDS = int(config_util.wakewords)
+
 class Recorder:
     def __init__(self, fay_instance):
         self.__fay = get_feifei_instance()
@@ -75,7 +85,7 @@ class Recorder:
         if cfg.config['source']['wake_word_enabled']:
             self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
         self.username = 'User'
-        self.channels = 1
+        self.channels = 2  # 麦克风是2通道
         self.sample_rate = 16000
         self.is_reading = False
         self.stream = None
@@ -83,21 +93,160 @@ class Recorder:
         self.__ws_notify_interval = 0.5
         self.__ws_notify_thread = None
         self.__fay_speaking_start_time = 0
+        # 声纹相关
+        self.target_speaker_emb = None
+        self.cosine_similarity_threshold = 0.5  # 修改：阈值
+
+        # SpeechBrain 预训练模型
+        self.verification = SpeakerRecognition.from_hparams(
+            source="speechbrain/spkrec-resnet-voxceleb",
+            savedir="pretrained_models/spkrec-resnet-voxceleb"
+        )
+
+        # cache dir
+        self.cache_dir = str((Path.cwd() / "cache_data").resolve())
+        os.makedirs(self.cache_dir, exist_ok=True)
+
+    def _embed_from_file(self, filepath: str):
+        """
+        解决双声道 + 短语音 + 音量不一致导致相似度暴跌的问题
+        """
+        try:
+            if not os.path.exists(filepath):
+                util.printInfo(1, self.username, f"_embed_from_file: 文件不存在: {filepath}")
+                return None
+            wav, sr = torchaudio.load(filepath)  # [channels, time]
+        except:
+            return None
+
+        # 关键1：如果麦克风是双声道，必须先转单声道（非常重要！！！）
+        if wav.size(0) > 1:
+            # 左右声道做能量归一化后再平均（防止左右声道能量差太大）
+            left = wav[0]
+            right = wav[1]
+            left_energy = (left ** 2).mean()
+            right_energy = (right ** 2).mean()
+            if right_energy > 0:
+                scale = left_energy / right_energy
+                right = right * scale
+            wav = (left + right) / 2
+            wav = wav.unsqueeze(0)  # 变回 [1, time]
+
+        # 关键2. 去直流
+        wav = wav - wav.mean()
+
+        # 3. 强制音量归一化到 -20dBFS（最关键）
+        rms = wav.abs().mean()
+        if rms > 0:
+            target = 10 ** (-20 / 20)   # -20dBFS
+            wav = wav * (target / rms)
+
+        # 4. 重采样到 16000
+        if sr != 16000:
+            wav = torchaudio.functional.resample(wav, sr, 16000)
+
+        # 5. 短语音自动重复拼接成长度（<3秒的重复到6秒）
+        samples = wav.size(1)
+        min_samples = 16000 * 3   # 至少3秒
+        target_samples = 16000 * 6  # 目标6秒（模型最舒服长度）
+
+        if samples < min_samples:
+            # 重复拼接自己直到够长
+            repeat = (target_samples + samples - 1) // samples
+            wav = wav.repeat(1, repeat)
+        
+        # 6. 截取或补零到 6 秒
+        if wav.size(1) > target_samples:
+            start = (wav.size(1) - target_samples) // 2
+            wav = wav[:, start:start + target_samples]
+        else:
+            pad = target_samples - wav.size(1)
+            wav = torch.nn.functional.pad(wav, (pad//2, pad - pad//2))
+
+        # 7. 最后一步：encode_batch 必须加 normalize=True
+        with torch.no_grad():
+            emb = self.verification.encode_batch(wav, normalize=True)
+        return emb
+
+    def _ensure_emb_tensor(self, emb):
+        """
+        确保 embedding 是 torch.Tensor 且为 2D（[batch, dim]）。
+        支持传入 list/np/torch。
+        """
+        if emb is None:
+            return None
+        # 如果是 list（比如 list of numpy），尝试转 tensor
+        if isinstance(emb, list):
+            try:
+                emb = torch.stack([torch.as_tensor(e) if not isinstance(e, torch.Tensor) else e for e in emb], dim=0)
+            except Exception:
+                try:
+                    emb = torch.as_tensor(np.array(emb))
+                except Exception:
+                    return None
+        elif isinstance(emb, np.ndarray):
+            emb = torch.as_tensor(emb)
+        elif not isinstance(emb, torch.Tensor):
+            try:
+                emb = torch.as_tensor(emb)
+            except Exception:
+                return None
+
+        # 现在 emb 是 tensor
+        if emb.dim() == 1:
+            emb = emb.unsqueeze(0)
+        elif emb.dim() > 2:
+            # 把多维展平为 (batch, dim)
+            b = emb.size(0)
+            emb = emb.view(b, -1)
+        return emb
+
     def asrclient(self):
         if self.ASRMode == "ali":
             return ALiNls(self.username)
         elif self.ASRMode in ("funasr", "sensevoice"):
             return FunASR(self.username)
         return None
-    def save_buffer_to_file(self, buffer):
-        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".wav", dir="cache_data")
-        wf = wave.open(temp_file.name, 'wb')
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(self.sample_rate)
-        wf.writeframes(buffer)
-        wf.close()
-        return temp_file.name
+
+    def save_buffer_to_file(self, buffer) -> str:
+        """
+        安全保存音频到临时wav（彻底解决 Windows 双路径 + System error 问题）
+        """
+        os.makedirs(self.cache_dir, exist_ok=True)
+        
+        # 手动生成不重复的文件名
+        timestamp = int(time.time() * 1000)
+        rand_num = np.random.randint(10000, 99999)
+        filename = f"vp_{timestamp}_{rand_num}.wav"
+        abs_path = os.path.join(self.cache_dir, filename)
+        abs_path = os.path.normpath(abs_path)  # 标准化路径（Windows 用 \）
+
+        try:
+            with wave.open(abs_path, 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(self.sample_rate)
+                wf.writeframes(buffer)
+            util.printInfo(1, self.username, f"临时音频保存成功 → {abs_path}")
+            return abs_path
+        except Exception as e:
+            util.printInfo(1, self.username, f"保存临时音频失败: {e}")
+            raise
+
+    def cleanup_old_temp_files(self):
+        """清理 cache_data 里超过 10分钟的临时声纹临时文件"""
+        if not os.path.exists(self.cache_dir):
+            return
+        now = time.time()
+        for f in os.listdir(self.cache_dir):
+            if f.startswith("vp_") and f.endswith(".wav"):
+                fp = os.path.join(self.cache_dir, f)
+                if os.path.getctime(fp) < now - 600:  # 10分钟前
+                    try:
+                        os.remove(fp)
+                    except:
+                        pass
+
     def __get_history_average(self, number):
         total = 0
         num = 0
@@ -110,14 +259,19 @@ class Recorder:
         if num == 0:
             return 0
         return total / num
+
     def __get_history_percentage(self, number):
         avg = self.__get_history_average(number)
         return (avg / self.__MAX_LEVEL) * 1.05 + 0.02
+
     def reset_wakeup_status(self):
         self.wakeup_matched = False
+        self.target_speaker_emb = None  # 新增：重置声纹锁定
         with auto_play_lock:
             self.__fay.can_auto_play = True
         util.printInfo(1, self.username, "[Recorder] 30秒无语音，重置为待唤醒模式")
+        self.cleanup_old_temp_files()
+
     def __is_human_frame(self, frame_bytes):
         """
         判断单帧（10/20/30ms bytes）是否为人声证据帧。
@@ -247,7 +401,24 @@ class Recorder:
                                     wake_up = True
                                     break
                             if wake_up:
-                                # 找到唤醒词
+                                try:
+                                    wakeup_wav_path = self.save_buffer_to_file(raw_bytes)
+                                    util.printInfo(1, self.username, f"生成临时WAV路径: {wakeup_wav_path}")
+
+                                    # ========== 推荐稳妥：直接从文件生成 embedding ==========
+                                    emb = self._embed_from_file(wakeup_wav_path)
+                                    if emb is not None:
+                                        # 存下 embedding（统一为 2D tensor）
+                                        self.target_speaker_emb = self._ensure_emb_tensor(emb)
+                                        util.printInfo(1, self.username, "声纹已锁定，只听你的声音！")
+                                    else:
+                                        util.printInfo(1, self.username, "声纹提取失败（跳过锁定）")
+                                        self.target_speaker_emb = None
+                                except Exception as e:
+                                    util.printInfo(1, self.username, f"声纹提取失败（跳过锁定）: {e}")
+                                    self.target_speaker_emb = None
+
+                                # 唤醒成功后其它逻辑（发送 websocket, start timer...）保持不变
                                 util.printInfo(1, self.username, "唤醒成功！")
                                 # 通知前端“唤醒成功”
                                 if wsa_server.get_web_instance().is_connected(self.username):
@@ -304,7 +475,40 @@ class Recorder:
                                 return
                         # 如果已经唤醒了，就把这句话当成“用户唤醒后的问题”来处理
                         else:
-                            # 取消之前的 30 秒超时定时器，准备重置新一轮 30 秒计时
+                            # 已唤醒 -> 这是用户的实际问题，需要做声纹验证（若锁定了声纹）
+                            if self.target_speaker_emb is not None:
+                                try:
+                                    current_wav_path = self.save_buffer_to_file(raw_bytes)
+                                    util.printInfo(1, self.username, f"当前验证路径: {current_wav_path}")
+                                    if not os.path.exists(current_wav_path):
+                                        raise FileNotFoundError(f"当前文件不存在: {current_wav_path}")
+
+                                    # ========== 生成当前 utterance 的 embedding ==========
+                                    current_emb = self._embed_from_file(current_wav_path)
+                                    if current_emb is None:
+                                        raise Exception("当前音频生成 embedding 失败")
+
+                                    # 修改3：替换为直接torch.cosine_similarity
+                                    emb1 = self._ensure_emb_tensor(self.target_speaker_emb)
+                                    emb2 = self._ensure_emb_tensor(current_emb)
+                                    if emb1 is None or emb2 is None:
+                                        raise Exception("embedding 格式错误")
+
+                                    score = torch.cosine_similarity(emb1, emb2, dim=1).item()
+
+                                    util.printInfo(1, self.username, f"【声纹相似度】{score:.3f}")
+
+                                    if score < self.cosine_similarity_threshold:
+                                        util.printInfo(1, self.username, "声纹不匹配，拒绝路人指令")
+                                        return
+                                    else:
+                                        # 修改4：添加滑动平均更新
+                                        new_emb = 0.7 * emb1 + 0.3 * emb2
+                                        self.target_speaker_emb = new_emb / new_emb.norm(dim=1, keepdim=True)
+                                except Exception as e:
+                                    util.printInfo(1, self.username, f"声纹验证失败（本次放行）: {e}")
+                                    # 可选：验证失败时仍然继续（避免误拒）
+                            # 通过验证或未锁定声纹 -> 处理 on_speaking
                             try:
                                 self.timer.cancel()
                             except Exception:
@@ -318,8 +522,10 @@ class Recorder:
                             # 记录机器人播音刚开始的时刻，触发 __record 中短暂屏蔽
                             self.__fay_speaking_start_time = time.time()
                             return
+
                     # ========== 前置唤醒模式 ==========
                     elif cfg.config['source']['wake_word_type'] == 'front':
+                        # （逻辑基本同上：检测到前置唤醒词后，使用 _embed_from_file 锁定声纹并后续验证）
                         wake_word = cfg.config['source']['wake_word']
                         wake_word_list = wake_word.split(',')
                         wake_up = False
@@ -333,6 +539,23 @@ class Recorder:
                                 wake_up = True
                                 break
                         if wake_up:
+                            try:
+                                wakeup_wav_path = self.save_buffer_to_file(raw_bytes)
+                                util.printInfo(1, self.username, f"前置生成临时WAV路径: {wakeup_wav_path}")
+                                if not os.path.exists(wakeup_wav_path):
+                                    raise FileNotFoundError(f"前置文件不存在: {wakeup_wav_path}")
+
+                                emb = self._embed_from_file(wakeup_wav_path)
+                                if emb is not None:
+                                    self.target_speaker_emb = self._ensure_emb_tensor(emb)
+                                    util.printInfo(1, self.username, "声纹已锁定，只听你的声音！")
+                                else:
+                                    util.printInfo(1, self.username, "前置声纹提取失败（跳过锁定）")
+                                    self.target_speaker_emb = None
+                            except Exception as e:
+                                util.printInfo(1, self.username, f"前置声纹提取失败（跳过锁定）: {e}")
+                                self.target_speaker_emb = None
+
                             util.printInfo(1, self.username, f"检测到前置唤醒词：{wake_up_word}")
                             if wsa_server.get_web_instance().is_connected(self.username):
                                 wsa_server.get_web_instance().add_cmd({
@@ -365,7 +588,29 @@ class Recorder:
                             question = text[idx + len(wake_up_word):].lstrip()
                             self.__fay.sound_query = Queue()
                             time.sleep(0.3)
-                            # 直接把 question 当成用户提问
+
+                            # 后续 current 音频验证（如果 target target_speaker_emb 非空）
+                            if self.target_speaker_emb is not None:
+                                try:
+                                    current_wav_path = self.save_buffer_to_file(raw_bytes)
+                                    util.printInfo(1, self.username, f"前置验证路径: {current_wav_path}")
+                                    if not os.path.exists(current_wav_path):
+                                        raise FileNotFoundError(f"前置验证文件不存在: {current_wav_path}")
+                                    current_emb = self._embed_from_file(current_wav_path)
+                                    if current_emb is None:
+                                        raise Exception("前置验证 embedding 失败")
+                                    emb1 = self._ensure_emb_tensor(self.target_speaker_emb)
+                                    emb2 = self._ensure_emb_tensor(current_emb)
+                                    with torch.no_grad():
+                                        score_tensor = self.verification.similarity(emb1, emb2)
+                                    score = float(score_tensor.item()) if isinstance(score_tensor, torch.Tensor) and score_tensor.numel() == 1 else float(score_tensor[0])
+                                    prediction = bool(score >= self.cosine_similarity_threshold)
+                                    if not prediction:
+                                        util.printInfo(1, self.username, f"声纹不匹配，拒绝路人指令（相似度{score:.3f}）")
+                                        return
+                                except Exception as e:
+                                    util.printInfo(1, self.username, f"前置声纹验证失败（跳过，接受指令）: {e}")
+
                             self.on_speaking(question)
                             # 重新启动 30 秒超时计时
                             try:
@@ -413,6 +658,8 @@ class Recorder:
                     wsa_server.get_instance().add_cmd(content)
         finally:
             self.__processing = False
+
+    # __record 方法和其余功能保持不变（为保持完整性，这里继续保留原本流程）
     def __record(self):
         try:
             stream = self.get_stream()
@@ -580,6 +827,7 @@ class Recorder:
                             pass
                     else:
                         last_speaking_time = time.time()
+
     def __notify_listening_status(self):
         current_time = time.time()
         if current_time - self.__last_ws_notify_time < self.__ws_notify_interval:
@@ -606,6 +854,7 @@ class Recorder:
             self.__ws_notify_thread = threading.Thread(target=send_ws_notification, daemon=True)
             self.__ws_notify_thread.start()
             self.__last_ws_notify_time = current_time
+
     def __save_audio_to_wav(self, data, sample_rate, filename):
         if isinstance(data, np.ndarray):
             arr = data
@@ -621,10 +870,12 @@ class Recorder:
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(arr.tobytes())
+
     def __concatenate_audio_data(self, audio_data_list):
         if not audio_data_list:
             return np.array([], dtype=np.int16)
         return np.concatenate(audio_data_list)
+
     def __process_audio_data(self, data, channels):
         if isinstance(data, bytes):
             arr = np.frombuffer(data, dtype=np.int16)
@@ -644,18 +895,24 @@ class Recorder:
         else:
             mono = arr.astype(np.int16)
         return mono
+
     def set_processing(self, processing):
         self.__processing = processing
+
     def start(self):
         MyThread(target=self.__record).start()
+
     def stop(self):
         self.__running = False
+
     @abstractmethod
     def on_speaking(self, text):
         pass
+
     @abstractmethod
     def get_stream(self):
         pass
+
     @abstractmethod
     def is_remote(self):
         pass

@@ -33,7 +33,7 @@ def question(cont, uid=0, observation=""):
         "keep_alive": -1,
         "options": {
             "num_predict": 32,
-            "temperature": 0.6,
+            "temperature": 0.5,
             "top_k": 50,
             "top_p": 0.95,
             "repeat_penalty": 1.3,

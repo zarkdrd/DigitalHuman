@@ -41,6 +41,6 @@
         },
         "wake_word": "\u5c0f\u7231",
         "wake_word_enabled": true,
-        "wake_word_type": "front"
+        "wake_word_type": "common"
     }
 }
