@@ -37,7 +37,8 @@ config_util.load_config()
 _ATTACK = float(config_util.voice_attack)
 _RELEASE = float(config_util.voice_release)
 _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
-_BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime)
+# 这个参数现在建议作为“播报结束后额外等待的时间”，防止尾音回声
+_BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime) 
 _WAKEWORDS = int(config_util.wakewords)
 
 class Recorder:
@@ -93,10 +94,11 @@ class Recorder:
         self.__last_ws_notify_time = 0
         self.__ws_notify_interval = 0.5
         self.__ws_notify_thread = None
-        self.__fay_speaking_start_time = 0
+        # 这个时间戳现在用于记录“上一次播报结束的时间”
+        self.__last_fay_speak_end_time = 0
         # 声纹相关
         self.target_speaker_emb = None
-        # 调整为 0.25，既能容忍短语音波动，又能区分不同人。
+        # 调整为 0.20
         self.cosine_similarity_threshold = 0.20
 
         # cache dir
@@ -483,11 +485,9 @@ class Recorder:
                                     pass
                                 self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
                                 self.timer.start()
-                                # 记录机器人刚开始播音的时刻，用于短暂屏蔽拾音（见 __record）
-                                self.__fay_speaking_start_time = time.time()
                                 # 触发机器人应答“在呢，你说？”
-                                # intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "在呢，你说？"})
-                                # self.__fay.on_interact(intt)
+                                intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "在呢，你说？"})
+                                self.__fay.on_interact(intt)
                                 send_command("anim", 1, "在呢，您说", 50)
                                 send_command("textshow", ["正在聆听中..."," 您请讲 "], 1)
                                 # 此时不再进行本轮语音的 on_speaking；直接 return
@@ -555,8 +555,6 @@ class Recorder:
                             # 处理完用户提问后，重新启动 30 秒超时计时
                             self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
                             self.timer.start()
-                            # 记录机器人播音刚开始的时刻，触发 __record 中短暂屏蔽
-                            self.__fay_speaking_start_time = time.time()
                             return
 
                     # ========== 前置唤醒模式 ==========
@@ -612,8 +610,7 @@ class Recorder:
                                 pass
                             self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
                             self.timer.start()
-                            # 记录机器人播音开始时刻
-                            self.__fay_speaking_start_time = time.time()
+                            
                             # 取出唤醒词后面的内容
                             idx = text.find(wake_up_word)
                             question = text[idx + len(wake_up_word):].lstrip()
@@ -708,9 +705,33 @@ class Recorder:
             if not data:
                 time.sleep(0.001)
                 continue
-            # 屏蔽 fay 播音开始小窗口
-            if self.__fay.speaking and (time.time() - self.__fay_speaking_start_time) < _BLOCK_AFTER_SPEAK_START:
+
+            # ================================================================
+            # 修改：彻底屏蔽自问自答
+            # 逻辑：如果 Fay 正在说话，直接清空所有缓存并跳过录音逻辑
+            # ================================================================
+            if self.__fay.speaking:
+                # 记录说话结束时间，用于后续防尾音回声
+                self.__last_fay_speak_end_time = time.time()
+                # 说话时彻底清空缓存，防止积累数据
+                frame_buffer.clear()
+                self.__history_data.clear()
+                self.__history_level.clear()
+                self._rms_history.clear()
+                self.monitor_count = 0
+                isSpeaking = False # 强制重置录音状态
+                # 稍微休眠，降低CPU占用
+                time.sleep(0.05)
                 continue
+            
+            # 防尾音回声：播报结束后额外等待一小段时间 (voice_aftertime)
+            if time.time() - self.__last_fay_speak_end_time < _BLOCK_AFTER_SPEAK_START:
+                 # 同样清空缓存，防止回声进入 VAD 判定
+                 frame_buffer.clear()
+                 self.__history_data.clear()
+                 continue
+            # ================================================================
+
             if self.__fay.speaking and cfg.config['source']['wake_word_type'] == 'front' and self.wakeup_matched:
                 continue
             frame_buffer.extend(data)

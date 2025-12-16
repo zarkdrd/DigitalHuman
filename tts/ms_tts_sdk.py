@@ -186,7 +186,7 @@ class Speech:
                 print("common.jet exists:", os.path.exists(common_jet))
                 tts_res_path = f"fo|{xiaoyan_jet};fo|{common_jet}"
                 self.iflytek_params = f"engine_type = local, voice_name = xiaoyan, text_encoding = UTF8, " \
-                                    f"tts_res_path = {tts_res_path}, sample_rate = 16000, speed = 50, " \
+                                    f"tts_res_path = {tts_res_path}, sample_rate = 16000, speed = 60, " \
                                     f"volume = 50, pitch = 50, rdn = 2".encode("utf-8")
             except Exception as e:
                 util.log(1, f"[x] 科大讯飞离线TTS初始化失败: {e}")
@@ -277,7 +277,7 @@ class Speech:
                         data = string_at(data_ptr, audio_len.value)
                         f.write(data)
                         total_audio += data
-                    time.sleep(0.05)
+                    # time.sleep(0.01)
                 
                 # 更新wav头
                 data_size = len(total_audio)
