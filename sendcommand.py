@@ -37,7 +37,7 @@ def connect(name, uri):
         ws_clients[name] = None
 
 # 构造命令数据
-def build_command_data(cmd_type, param1, param2, param3):
+def build_command_data(cmd_type, param1, param2, param3, param4):
     timestamp = time.time()
     if cmd_type == "cardout":
         return {"command": "cardout", "timestamp": timestamp}
@@ -50,7 +50,7 @@ def build_command_data(cmd_type, param1, param2, param3):
     elif cmd_type == "cardrefund":
         return {"command": "cardrefund", "timestamp": timestamp}
     elif cmd_type == "anim":
-        return {"sign": "actionRequest", "anim": param1, "text": param2, "volume": param3}
+        return {"sign": "actionRequest", "anim": param1, "text": param2, "volume": param3, "speed": param4}
     elif cmd_type == "voicebroadcast":
         return {"command": "broadcast_voice", "content": param1, "volume": param2, "timestamp": timestamp}
     elif cmd_type == "textshow":
@@ -69,8 +69,8 @@ def build_command_data(cmd_type, param1, param2, param3):
         }
 
 # 外部调用接口
-def send_command(cmd_type, param1=None, param2=None, param3=None):
-    command_queue.put((cmd_type, param1, param2, param3))
+def send_command(cmd_type, param1=None, param2=None, param3=None, param4=None):
+    command_queue.put((cmd_type, param1, param2, param3, param4))
 
 # 后台线程
 def command_worker():
@@ -78,8 +78,8 @@ def command_worker():
     alt_cmds = {"cardout", "help", "print", "temporarysign", "cardrefund"}
 
     while True:
-        cmd_type, param1, param2, param3 = command_queue.get()
-        data = build_command_data(cmd_type, param1, param2, param3)
+        cmd_type, param1, param2, param3, param4 = command_queue.get()
+        data = build_command_data(cmd_type, param1, param2, param3, param4)
         json_data = json.dumps(data)
 
         # 判断目标地址

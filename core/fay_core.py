@@ -155,7 +155,7 @@ class FeiFei:
                     if wsa_server.get_instance().is_connected(username): 
                         content = {'Topic': 'human', 'Data': {'Key': 'question', 'Value': interact.data["msg"]}, 'Username' : interact.data.get("user")}
                         wsa_server.get_instance().add_cmd(content)
-                    send_command("anim", 0, "请稍等", 30)
+                    send_command("anim", 0, "请稍等", 30, 50)
                     send_command("textshow", ["    请稍等    ","我正在思考..."], 1)
                     #记录用户问题
                     content_id = content_db.new_instance().add_content('member','speak',interact.data["msg"], username, uid)
@@ -346,7 +346,7 @@ class FeiFei:
             # 生成 1~5 的随机动作编号
             action_id = random.choice([1, 2, 3, 5])
             action_name = action_id
-            send_command("anim", 0, text, 1)
+            send_command("anim", 0, text, 1, 50)
             if result is not None or is_end:          
                 MyThread(target=self.__process_output_audio, args=[result, interact, text]).start()
                 return result         

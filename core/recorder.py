@@ -40,7 +40,7 @@ _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
 # 这个参数现在建议作为“播报结束后额外等待的时间”，防止尾音回声
 _BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime) 
 _WAKEWORDS = int(config_util.wakewords)
-
+_VOICEPRINT = float(config_util.voiceprint)
 class Recorder:
     def __init__(self, fay_instance):
         self.__fay = get_feifei_instance()
@@ -98,8 +98,8 @@ class Recorder:
         self.__last_fay_speak_end_time = 0
         # 声纹相关
         self.target_speaker_emb = None
-        # 调整为 0.20
-        self.cosine_similarity_threshold = 0.20
+        # 声纹识别的阈值，调整为 0.20
+        self.cosine_similarity_threshold = _VOICEPRINT
 
         # cache dir
         self.cache_dir = str((Path.cwd() / "cache_data").resolve())
@@ -488,7 +488,7 @@ class Recorder:
                                 # 触发机器人应答“在呢，你说？”
                                 intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "在呢，你说？"})
                                 self.__fay.on_interact(intt)
-                                send_command("anim", 1, "在呢，您说", 50)
+                                send_command("anim", 1, "在呢，您说", 50, 100)
                                 send_command("textshow", ["正在聆听中..."," 您请讲 "], 1)
                                 # 此时不再进行本轮语音的 on_speaking；直接 return
                                 return

@@ -61,6 +61,7 @@ voice_dynamicthreshold = None
 voice_minvolumethreshold = None
 forwarding_serverPort = None
 wakewords = None
+voiceprint = None 
 
 @synchronized
 def load_config():
@@ -113,7 +114,8 @@ def load_config():
     global voice_minvolumethreshold
     global forwarding_serverPort
     global wakewords
-
+    global voiceprint
+    
     system_config = ConfigParser()
     system_config.read('system.conf', encoding='UTF-8')
     key_ali_nls_key_id = system_config.get('key', 'ali_nls_key_id')
@@ -165,6 +167,7 @@ def load_config():
     voice_dynamicthreshold = system_config.get('VoiceRecord', 'voice_dynamicthreshold')
     voice_minvolumethreshold = system_config.get('VoiceRecord', 'voice_minvolumethreshold')
     wakewords = system_config.get('VoiceRecord', 'wakewords')
+    voiceprint = system_config.get('VoiceRecord', 'voiceprint')
     #读取用户配置
     config = json.load(codecs.open('config.json', encoding='utf-8'))
 

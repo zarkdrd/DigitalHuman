@@ -17,7 +17,7 @@ def question(cont, uid=0, observation=""):
 
     # template 中放 system 指令（作为 role），并用简短的 ASSISTANT 前缀让模型直接输出
     template_text = (
-        "SYSTEM: 你是收费站智能客服。只回答用户提问，回答必须简洁明确，最多三句话。"
+        "SYSTEM: 你是收费站智能客服。不要老是让用户去找工作人员，你作为客服有解决问题的能力解决客户的问题。只回答用户提问，回答必须简洁明确，最多三句话。"
         " 不要复述问题，不要提问用户，不要任何解释性的前缀或“回复应该是”之类的话语。禁止输出 <think> 标签。\n\n"
         "USER: {{ .Prompt }}\n"
         "ASSISTANT: "
