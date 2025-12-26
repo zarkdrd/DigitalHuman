@@ -41,6 +41,7 @@ _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
 _BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime) 
 _WAKEWORDS = int(config_util.wakewords)
 _VOICEPRINT = float(config_util.voiceprint)
+_CARDOUT = cfg.cardout
 class Recorder:
     def __init__(self, fay_instance):
         self.__fay = get_feifei_instance()
@@ -50,6 +51,17 @@ class Recorder:
         self.__history_data = [] # 保存原始帧 bytes，作为 prebuffer
         self.__dynamic_threshold = float(config_util.voice_dynamicthreshold)
         self.noise_floor = 200.0
+        
+        self.special_funcs = {}
+        try:
+            # 则手动读取已知的键（适合目前只有 cardout 一个）
+            cardout_phrase = cfg.system_config.get('SpecialFunc', 'cardout', fallback='').strip()
+            if cardout_phrase:
+                self.special_funcs[cardout_phrase] = 'cardout'
+        except Exception as e:
+            util.printInfo(1, self.username, f"加载 SpecialFunc 配置失败: {e}")
+            self.special_funcs = {}
+            
         # 调整 VAD 模式为 2（中等激进），平衡敏感度和噪声抑制
         self.vad = webrtcvad.Vad(2)
         self.__MAX_LEVEL = 25000
@@ -133,7 +145,27 @@ class Recorder:
             util.printInfo(1, self.username, f"声纹模型加载失败: {e}")
             # 如果加载失败，为了防止程序崩溃，可能需要设置一个标志位或者由后续逻辑处理
             self.verification = None
+            
+    def handle_special_func(self, text: str) -> bool:
+            """
+            检查识别文本是否触发了 SpecialFunc 中的特殊指令。
+            返回 True 表示已处理特殊指令，不应再走正常对话流程。
+            """
+            for trigger_phrase, command in self.special_funcs.items():
+                if trigger_phrase in text:  # 可以改成 == 如果要严格匹配
+                    if command == "cardout":
+                        send_command("cardout", 0, 0, 0)
+                        intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "好的，请稍等，请您注意出卡"})
+                        self.__fay.on_interact(intt)
+                    else:
+                        # 其他命令通用处理
+                        send_command(command)
 
+                    util.printInfo(1, self.username, f"触发特殊功能: '{trigger_phrase}' -> {command}")
+                    return True
+
+            return False
+     
     def _embed_from_file(self, filepath: str):
         """
         修复版：解决 NaN、短语音拼接、声道处理
@@ -429,6 +461,9 @@ class Recorder:
             util.printInfo(1, self.username, "语音处理完成！ 耗时: {} ms".format(math.floor((time.time() - tm) * 1000)))
             print(text)
             if len(text) > 0:
+                if self.handle_special_func(text):
+                    # 匹配到特殊功能，直接返回不进入 on_speaking
+                    return
                 # 如果开启了唤醒词
                 if cfg.config['source']['wake_word_enabled']:
                     # ========== 普通唤醒模式 ==========

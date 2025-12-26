@@ -62,6 +62,7 @@ voice_minvolumethreshold = None
 forwarding_serverPort = None
 wakewords = None
 voiceprint = None 
+cardout = None
 
 @synchronized
 def load_config():
@@ -115,6 +116,7 @@ def load_config():
     global forwarding_serverPort
     global wakewords
     global voiceprint
+    global cardout
     
     system_config = ConfigParser()
     system_config.read('system.conf', encoding='UTF-8')
@@ -168,6 +170,9 @@ def load_config():
     voice_minvolumethreshold = system_config.get('VoiceRecord', 'voice_minvolumethreshold')
     wakewords = system_config.get('VoiceRecord', 'wakewords')
     voiceprint = system_config.get('VoiceRecord', 'voiceprint')
+    #特别功能唤醒
+    cardout = system_config.get('SpecialFunc', 'cardout')
+    
     #读取用户配置
     config = json.load(codecs.open('config.json', encoding='utf-8'))
 
