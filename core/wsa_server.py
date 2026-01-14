@@ -184,7 +184,13 @@ class MyServer:
         if self.__server:
             util.log(1, 'server already exist')
             return
-        self.__server = websockets.serve(self.__handler, self.__host, self.__port)
+        # 这会禁用服务端主动发起的 Ping 检查，防止它因为没收到 Pong 而杀掉连接
+        self.__server = websockets.serve(
+            self.__handler, 
+            self.__host, 
+            self.__port,
+            ping_interval=None  # 禁用心跳超时检查
+        )
         asyncio.get_event_loop().run_until_complete(self.__server)
         asyncio.get_event_loop().run_forever()
 

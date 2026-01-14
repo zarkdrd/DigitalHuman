@@ -566,7 +566,10 @@ class FeiFei:
         MyThread(target=self.__play_sound).start()
          # 🔥 模型预热：启动时就加载语言模型
         self._warmup_llm()
-
+        util.printInfo(1, "System", "模型预热已经完成")
+        send_command("testalt", 0, 0, 0)
+        send_command("testdigitalhuman", 0, 0, 0)
+        send_command("anim", 0, "模型已经启动完成，打开麦克风", 10, 50)
     #停止核心服务
     def stop(self):
         self.__running = False

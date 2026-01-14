@@ -41,7 +41,7 @@ _WAKEUP_TIMEOUT = int(config_util.voice_wakeuptime)
 _BLOCK_AFTER_SPEAK_START = float(config_util.voice_aftertime) 
 _WAKEWORDS = int(config_util.wakewords)
 _VOICEPRINT = float(config_util.voiceprint)
-_CARDOUT = cfg.cardout
+# _CARDOUT = cfg.cardout
 class Recorder:
     def __init__(self, fay_instance):
         self.__fay = get_feifei_instance()
@@ -54,12 +54,27 @@ class Recorder:
         
         self.special_funcs = {}
         try:
-            # 则手动读取已知的键（适合目前只有 cardout 一个）
-            cardout_phrase = cfg.system_config.get('SpecialFunc', 'cardout', fallback='').strip()
-            if cardout_phrase:
-                self.special_funcs[cardout_phrase] = 'cardout'
+                    # 动态读取 [SpecialFunc] 下的所有配置项
+                    if cfg.system_config.has_section('SpecialFunc'):
+                        items = cfg.system_config.items('SpecialFunc')
+                        for cmd_name, value in items:
+                            if ';' in value:
+                                # 分割 触发词字符串 和 回复语
+                                phrases_part, reply_text = value.split(';', 1)
+                                # 去掉回复语的双引号
+                                reply_text = reply_text.strip().strip('"')
+                                # 分割多个触发词
+                                phrases = [p.strip() for p in phrases_part.split(',') if p.strip()]
+                                
+                                for p in phrases:
+                                    # 存储：每个触发词映射到 指令和回复语
+                                    self.special_funcs[p] = {
+                                        "cmd": cmd_name.strip(),
+                                        "reply": reply_text
+                                    }
+                        util.printInfo(1, self.username, f"成功加载 {len(items)} 组特殊功能指令")
         except Exception as e:
-            util.printInfo(1, self.username, f"加载 SpecialFunc 配置失败: {e}")
+            util.printInfo(1, self.username, f"解析 SpecialFunc 复杂的配置失败: {e}")
             self.special_funcs = {}
             
         # 调整 VAD 模式为 2（中等激进），平衡敏感度和噪声抑制
@@ -147,23 +162,20 @@ class Recorder:
             self.verification = None
             
     def handle_special_func(self, text: str) -> bool:
-            """
-            检查识别文本是否触发了 SpecialFunc 中的特殊指令。
-            返回 True 表示已处理特殊指令，不应再走正常对话流程。
-            """
-            for trigger_phrase, command in self.special_funcs.items():
-                if trigger_phrase in text:  # 可以改成 == 如果要严格匹配
-                    if command == "cardout":
-                        send_command("cardout", 0, 0, 0)
-                        intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "好的，请稍等，请您注意出卡"})
-                        self.__fay.on_interact(intt)
-                    else:
-                        # 其他命令通用处理
-                        send_command(command)
+            for trigger_phrase, info in self.special_funcs.items():
+                if trigger_phrase in text: 
+                    cmd = info['cmd']
+                    reply = info['reply']
 
-                    util.printInfo(1, self.username, f"触发特殊功能: '{trigger_phrase}' -> {command}")
+                    # 1. 执行命令发送 (默认发送 0,0,0)
+                    send_command(cmd, 0, 0, 0)
+
+                    # 2. 执行交互回复
+                    intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': reply})
+                    self.__fay.on_interact(intt)
+
+                    util.printInfo(1, self.username, f"触发功能: {trigger_phrase} -> 执行 {cmd}")
                     return True
-
             return False
      
     def _embed_from_file(self, filepath: str):
@@ -584,12 +596,19 @@ class Recorder:
                                 self.timer.cancel()
                             except Exception:
                                 pass
+                            # 判断是否为唤醒词加标点符号
+                            wake_word = cfg.config['source']['wake_word']
+                            wake_word_list = wake_word.split(',')
+                            if any(word.strip() + '。' in text or word.strip() + '.' in text for word in wake_word_list):
+                                util.printInfo(1, self.username, "检测到仅为唤醒词，重新让用户说话")
+                                # 重新让用户说话，直接返回等待用户进一步输入
+                                intt = interact.Interact("auto_play", 2, {'user': self.username, 'text': "请继续说话，您有什么问题？"})
+                                self.__fay.on_interact(intt)
+                                return
+
                             # 先把本次用户提问交给 on_speaking
                             self.on_speaking(text)
-                            # send_command("textshow", [" 请稍等 ","我正在思考..."], 1)
-                            # 处理完用户提问后，重新启动 30 秒超时计时
-                            self.timer = threading.Timer(_WAKEUP_TIMEOUT, self.reset_wakeup_status)
-                            self.timer.start()
+                            self.reset_wakeup_status() 
                             return
 
                     # ========== 前置唤醒模式 ==========
